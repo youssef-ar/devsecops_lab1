@@ -9,9 +9,14 @@ app = Flask(__name__)
 app.config["SECRET_KEY"] = os.getenv("FLASK_SECRET_KEY") or secrets.token_hex(32)
 CSRFProtect(app)
 
-# Intentionally insecure for TP 1: this secret must be detected by SAST.
-DATABASE_PASSWORD = "dev-password-123"
 DATABASE = os.getenv("DATABASE_PATH", os.path.join(os.path.dirname(__file__), "data", "app.db"))
+
+# Fixed allow-list: the client picks a key, never a command line.
+DIAGNOSTIC_COMMANDS = {
+    "date": ["date"],
+    "uptime": ["uptime"],
+    "hostname": ["hostname"],
+}
 
 
 def init_db():
@@ -26,9 +31,19 @@ def init_db():
     connection.close()
 
 
+@app.after_request
+def security_headers(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route("/")
 def index():
-    return "<h1>DevSecOps TP 1</h1><p>Use /users?name=Alice or /health.</p>"
+    return "<h1>DevSecOps TP 2</h1><p>Use /users?name=Alice or /health.</p>"
 
 
 @app.route("/health")
@@ -40,24 +55,30 @@ def health():
 def users():
     name = request.args.get("name", "")
     connection = sqlite3.connect(DATABASE)
-    # Intentionally vulnerable SQL construction for the SAST exercise.
-    query = "SELECT id, name FROM users WHERE name = '" + name + "'"
-    rows = connection.execute(query).fetchall()
-    connection.close()
+    try:
+        rows = connection.execute("SELECT id, name FROM users WHERE name = ?", (name,)).fetchall()
+    finally:
+        connection.close()
 
-    # Intentionally vulnerable template rendering for the SAST exercise.
-    template = "<h2>Results for " + name + "</h2><ul>{% for row in rows %}<li>{{ row[1] }}</li>{% endfor %}</ul>"
-    return render_template_string(template, rows=rows)
+    # `name` is passed as a template variable, so Jinja autoescaping applies.
+    template = (
+        "<h2>Results for {{ name }}</h2>"
+        "<ul>{% for row in rows %}<li>{{ row[1] }}</li>{% endfor %}</ul>"
+    )
+    return render_template_string(template, name=name, rows=rows)
 
 
 @app.route("/diagnostics")
 def diagnostics():
-    command = request.args.get("command", "echo diagnostics")
-    # Intentionally vulnerable command execution for the SAST exercise.
-    output = subprocess.check_output(command, shell=True, text=True)
+    key = request.args.get("command", "date")
+    command = DIAGNOSTIC_COMMANDS.get(key)
+    if command is None:
+        return {"error": "unknown diagnostic", "allowed": sorted(DIAGNOSTIC_COMMANDS)}, 400
+    output = subprocess.check_output(command, text=True)  # nosec B603
     return {"output": output}
 
 
+init_db()
+
 if __name__ == "__main__":
-    init_db()
     app.run(host=os.getenv("HOST", "127.0.0.1"), port=5000, debug=False)
