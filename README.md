@@ -121,3 +121,20 @@ docker compose up -d app
 ```bash
 docker compose down -v
 ```
+
+## TP2 — Pipeline CI/CD sécurisé (GitHub Actions)
+
+Le workflow `.github/workflows/ci.yml` s'exécute à chaque push / pull request :
+
+| Étape | Outil | Condition de blocage |
+|---|---|---|
+| `build-test` | compileall, pytest, `docker build` | un test ou le build échoue |
+| `sast` | SonarQube Community (conteneur éphémère) | le *Quality Gate* échoue (`sonar.qualitygate.wait=true`) |
+| `sca` | OWASP Dependency-Check | une dépendance a un CVSS ≥ 7 (`--failOnCVSS 7`) |
+| `dast` | OWASP ZAP baseline sur un conteneur éphémère de l'application | au moins une alerte de risque High/Critical |
+
+`dast` dépend de `sast` et `sca` : l'application n'est déployée que si les scans statiques passent. Les rapports sont publiés comme artefacts.
+
+**Secret requis** : `NVD_API_KEY` (Settings → Secrets and variables → Actions). Pour rendre les contrôles bloquants sur `main`, activer une règle de protection de branche exigeant les jobs `build-test`, `sast`, `sca` et `dast`.
+
+**Corrections appliquées** (par rapport au TP1) : requêtes SQL paramétrées, échappement Jinja, `/diagnostics` limité à une liste blanche, suppression du mot de passe en dur, dépendances mises à jour, en-têtes de sécurité HTTP. Tests : `pytest` (dossier `tests/`).

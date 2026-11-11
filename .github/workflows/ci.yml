@@ -1,0 +1,143 @@
+name: CI/CD Security Pipeline
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  build-test:
+    name: Build & unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Compile
+        run: python -m compileall -q app.py
+      - name: Unit tests
+        run: pytest -v
+      - name: Build Docker image
+        run: docker build -t devsecops-app:ci .
+
+  sast:
+    name: SAST (SonarQube)
+    needs: build-test
+    runs-on: ubuntu-latest
+    env:
+      SONAR_URL: http://localhost:9000
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start SonarQube
+        run: |
+          sudo sysctl -w vm.max_map_count=262144
+          docker run -d --name sonarqube -p 9000:9000 \
+            -e SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true sonarqube:community
+          for i in $(seq 1 60); do
+            status=$(curl -s "$SONAR_URL/api/system/status" | jq -r .status 2>/dev/null || true)
+            echo "SonarQube status: $status"
+            [ "$status" = "UP" ] && exit 0
+            sleep 5
+          done
+          docker logs sonarqube | tail -50
+          exit 1
+      - name: Create analysis token
+        run: |
+          NEW_PASS="Ci-$(openssl rand -hex 12)"
+          curl -sf -u admin:admin -X POST "$SONAR_URL/api/users/change_password" \
+            -d "login=admin&previousPassword=admin&password=$NEW_PASS"
+          TOKEN=$(curl -sf -u "admin:$NEW_PASS" -X POST "$SONAR_URL/api/user_tokens/generate" \
+            -d "name=ci-$GITHUB_RUN_ID" | jq -r .token)
+          echo "::add-mask::$TOKEN"
+          echo "SONAR_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+      - name: Scan and wait for quality gate
+        # qualitygate.wait=true makes the scanner exit non-zero when the gate fails.
+        run: |
+          docker run --rm --network host -v "$PWD:/usr/src" \
+            -e SONAR_HOST_URL="$SONAR_URL" -e SONAR_TOKEN="$SONAR_TOKEN" \
+            sonarsource/sonar-scanner-cli:latest \
+            -Dsonar.qualitygate.wait=true -Dsonar.qualitygate.timeout=300
+      - name: Dump SonarQube issues
+        if: always()
+        run: curl -s -u "$SONAR_TOKEN:" "$SONAR_URL/api/issues/search?componentKeys=devsecops-tp2&severities=BLOCKER,CRITICAL,MAJOR" | jq . > sonar-issues.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sast-sonarqube
+          path: sonar-issues.json
+
+  sca:
+    name: SCA (OWASP Dependency-Check)
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: odc-data
+          key: odc-data-${{ github.run_id }}
+          restore-keys: odc-data-
+      - name: Dependency-Check (fail on CVSS >= 7)
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: |
+          [ -n "$NVD_API_KEY" ] || { echo "::error::Repository secret NVD_API_KEY is required"; exit 1; }
+          mkdir -p odc-data reports
+          chmod -R 777 odc-data reports
+          docker run --rm -v "$PWD:/src" -v "$PWD/odc-data:/usr/share/dependency-check/data" \
+            -e NVD_API_KEY owasp/dependency-check:latest \
+            --project devsecops-tp2 --scan /src/requirements.txt --enableExperimental \
+            --format HTML --format JSON --out /src/reports \
+            --failOnCVSS 7 --nvdApiKey "$NVD_API_KEY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sca-dependency-check
+          path: reports/
+
+  dast:
+    name: DAST (OWASP ZAP) on ephemeral container
+    needs: [sast, sca]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy ephemeral environment
+        run: |
+          docker build -t devsecops-app:ci .
+          docker run -d --name app-under-test --network host \
+            -e HOST=0.0.0.0 -e FLASK_SECRET_KEY="$(openssl rand -hex 32)" devsecops-app:ci
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:5000/health && exit 0
+            sleep 2
+          done
+          docker logs app-under-test
+          exit 1
+      - name: ZAP baseline scan
+        run: |
+          mkdir -p zap-out && chmod 777 zap-out
+          # Exit code 2 (warnings) is tolerated here; the severity gate below decides.
+          docker run --rm --network host -v "$PWD/zap-out:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-baseline.py \
+            -t http://localhost:5000 -J zap-report.json -r zap-report.html || code=$?
+          [ "${code:-0}" -le 2 ] || { echo "::error::ZAP failed to run (exit $code)"; exit 1; }
+      - name: Gate on High/Critical alerts
+        run: |
+          high=$(jq '[.site[].alerts[] | select((.riskcode|tonumber) >= 3)] | length' zap-out/zap-report.json)
+          echo "High/Critical ZAP alerts: $high"
+          [ "$high" -eq 0 ] || { echo "::error::DAST found $high high/critical alert(s)"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dast-zap
+          path: zap-out/
+      - name: Tear down
+        if: always()
+        run: docker rm -f app-under-test || true
