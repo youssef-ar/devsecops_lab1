@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+# --- Build stage: has pip and a shell; nothing from here ships except /venv ---
+FROM cgr.dev/chainguard/python:latest-dev AS build
+USER root
+WORKDIR /app
+ENV PATH="/venv/bin:$PATH"
+RUN python -m venv /venv
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt && (pip uninstall -y setuptools wheel 2>/dev/null || true)
+
+# --- Runtime stage: minimal, no shell, no package manager, non-root by default ---
+FROM cgr.dev/chainguard/python:latest
+WORKDIR /app
+ENV PATH="/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    DATABASE_PATH=/data/app.db \
+    HOST=0.0.0.0
+COPY --from=build /venv /venv
+COPY --chown=nonroot:nonroot app.py .
+USER nonroot
+EXPOSE 5000
+# FLASK_SECRET_KEY is never baked in: it is injected at runtime (env / Kubernetes Secret).
+ENTRYPOINT ["python", "-m", "gunicorn", "--bind", "0.0.0.0:5000", "--workers", "2", "app:app"]

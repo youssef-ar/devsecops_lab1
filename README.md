@@ -121,3 +121,14 @@ docker compose up -d app
 ```bash
 docker compose down -v
 ```
+
+## TP3 — Sécurité des conteneurs et monitoring runtime
+
+1. **Scan d'image (Trivy)** : `trivy image devsecops-app:before` → 54 HIGH / 89 MEDIUM / 86 LOW (base Debian). Rapports : `reports/tp3/trivy-*.txt|json`.
+2. **Dockerfile durci** (`Dockerfile.secure`) : multi-stage, base Chainguard minimale (sans shell ni gestionnaire de paquets), utilisateur `nonroot`, venv copié seul, gunicorn, aucun secret dans l'image. Résultat : 128 Mo → 92 Mo, 0 HIGH/CRITICAL.
+   ```bash
+   docker build -f Dockerfile.secure -t devsecops-app:after .
+   trivy image devsecops-app:after
+   ```
+3. **Secrets Kubernetes** : `k8s/deploy.sh` crée le Secret `app-secret` en ligne de commande (jamais dans Git) et le monte via `secretKeyRef`. Le Pod tourne avec `runAsNonRoot`, `readOnlyRootFilesystem`, `drop ALL`, Pod Security `restricted`. Preuve : `GET /secret-check` → `{"secret_injected": true}` (`reports/tp3/secrets-demo.txt`).
+4. **Falco** (`helm install falco falcosecurity/falco -f k8s/falco-rules.yaml`, driver `modern_ebpf`) : règle personnalisée *Shell spawned in app container*. Simulation : `kubectl exec legacy-app -- sh` → alerte dans `reports/tp3/falco-alert.txt`. L'image durcie, sans shell, refuse l'exécution (`exec: "sh": executable file not found`).
