@@ -78,18 +78,16 @@ def diagnostics():
     return {"output": output}
 
 
-# INTENTIONAL VULNERABILITIES (TP2 demo: the pipeline must fail on this PR)
 @app.route("/search")
 def search():
     name = request.args.get("name", "")
     connection = sqlite3.connect(DATABASE)
-    rows = connection.execute("SELECT id, name FROM users WHERE name = '%s'" % name).fetchall()
-    return "<h2>Results for %s</h2>%s" % (name, rows)
-
-
-@app.route("/run")
-def run():
-    return subprocess.check_output(request.args.get("cmd", "date"), shell=True, text=True)
+    try:
+        rows = connection.execute("SELECT id, name FROM users WHERE name = ?", (name,)).fetchall()
+    finally:
+        connection.close()
+    template = "<h2>Results for {{ name }}</h2><ul>{% for r in rows %}<li>{{ r[1] }}</li>{% endfor %}</ul>"
+    return render_template_string(template, name=name, rows=rows)
 
 
 init_db()
