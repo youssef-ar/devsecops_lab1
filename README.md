@@ -124,8 +124,8 @@ docker compose down -v
 
 ## TP3 — Sécurité des conteneurs et monitoring runtime
 
-1. **Scan d'image (Trivy)** : `trivy image devsecops-app:before` → 54 HIGH / 89 MEDIUM / 86 LOW (base Debian). Rapports : `reports/tp3/trivy-*.txt|json`.
-2. **Dockerfile durci** (`Dockerfile.secure`) : multi-stage, base Chainguard minimale (sans shell ni gestionnaire de paquets), utilisateur `nonroot`, venv copié seul, gunicorn, aucun secret dans l'image. Résultat : 128 Mo → 92 Mo, 0 HIGH/CRITICAL.
+1. **Scan d'image (Trivy)** : `trivy image devsecops-app:before` → 229 vulnérabilités dont 54 HIGH (base Debian). Rapports : `reports/tp3/trivy-*.txt|json`.
+2. **Dockerfile durci** (`Dockerfile.secure`) : multi-stage, base Chainguard minimale (sans shell ni gestionnaire de paquets), utilisateur `nonroot`, venv copié seul, gunicorn, aucun secret dans l'image. Résultat : 128 Mo → 92 Mo, 3 vulnérabilités restantes (1 HIGH : setuptools de l'image de base, non importable au runtime).
    ```bash
    docker build -f Dockerfile.secure -t devsecops-app:after .
    trivy image devsecops-app:after

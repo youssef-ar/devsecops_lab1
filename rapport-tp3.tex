@@ -1,0 +1,232 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{fancyhdr}
+
+\definecolor{codebg}{gray}{0.96}
+\definecolor{codeframe}{gray}{0.7}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeframe},
+  breaklines=true,
+  showstringspaces=false,
+  columns=fullflexible,
+  keepspaces=true
+}
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{TP 3 -- DevSecOps}
+\rhead{Conteneurs et runtime}
+\cfoot{\thepage}
+
+\newcommand{\ruleid}[1]{\texttt{python{:}S#1}}
+\newcommand{\screenshot}[3]{%
+  \begin{figure}[H]
+    \centering
+    \IfFileExists{#1}{\includegraphics[width=\linewidth]{#1}}{%
+      \fbox{\parbox[c][5cm][c]{0.9\linewidth}{\centering
+        \textbf{[Capture d'écran manquante]}\\[4pt]\texttt{#1}}}}
+    \caption{#2}\label{#3}
+  \end{figure}%
+}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+
+    \begin{tabular}{ c  c  c }
+        \includegraphics[width=0.15\textwidth]{insat.png} &
+        \begin{minipage}{0.5\textwidth}
+            \centering
+            {\large\textbf{REPUBLIC OF TUNISIA}}\\
+            Ministry of Higher Education and Scientific Research\\
+            \textbf{University of Carthage}\\
+            National Institute of Applied Science\\
+            and Technology
+        \end{minipage} &
+        \includegraphics[width=0.15\textwidth]{carthage.png}
+    \end{tabular}
+
+    \vfill
+
+    {\LARGE\textbf{TP 3 : DevSecOps}}\\[0.5cm]
+    {\Large Container Security and Runtime Monitoring}\\[0.3cm]
+    {\large Trivy, Kubernetes Secrets and Falco}
+
+    \vfill
+
+    {\large\textbf{Made By:}}\\[0.5cm]
+    Youssef Aridhi --- GL4-2
+
+    \vfill
+
+    {\large Academic Year : \textbf{2025--2026}}
+\end{titlepage}
+
+\thispagestyle{empty}
+
+\begin{abstract}
+Ce rapport présente le durcissement d'une application Flask conteneurisée et sa surveillance en production. L'image Docker existante est analysée avec Trivy (229 vulnérabilités, dont 54 de sévérité haute), puis reconstruite avec un Dockerfile multi-étapes sur une image de base minimale sans shell. Le secret applicatif est sorti du code et injecté par un Secret Kubernetes dans un Pod exécuté avec des privilèges réduits. Enfin, Falco est déployé sur Minikube : l'ouverture d'un shell dans un conteneur déclenche une alerte.
+\end{abstract}
+
+\newpage
+\tableofcontents
+\newpage
+
+\section{Introduction et objectifs}
+Après l'automatisation des contrôles dans le pipeline (TP~2), ce TP s'intéresse à ce qui est livré et à ce qui se passe après le déploiement :
+\begin{itemize}[itemsep=2pt]
+  \item réduire la surface d'attaque de l'image Docker ;
+  \item gérer les secrets hors du code et de l'image ;
+  \item détecter un comportement suspect au runtime avec Falco.
+\end{itemize}
+L'environnement utilisé est Minikube (pilote Docker), Trivy 0.76, Helm et Falco 0.45 (pilote \texttt{modern\_ebpf}).
+
+\section{Sécurité de l'image Docker}
+\subsection{Scan de l'image initiale}
+L'image de départ (\texttt{devsecops-app:before}) est construite sur \texttt{python:3.12-slim} (Debian 13). Elle est analysée avec Trivy :
+
+\begin{lstlisting}[language=bash]
+docker build -t devsecops-app:before .
+trivy image devsecops-app:before
+\end{lstlisting}
+
+\screenshot{screenshots/tp3/01-trivy-before-summary.png}{Scan Trivy de l'image initiale : 229 vulnérabilités, dont 54 HIGH, taille 128 Mo.}{fig:trivy-before}
+\screenshot{screenshots/tp3/02-trivy-before-findings.png}{Extrait des vulnérabilités HIGH (paquets Debian : util-linux, etc.).}{fig:trivy-findings}
+
+\paragraph{Analyse.} Les 54 vulnérabilités HIGH concernent des paquets du système Debian (\texttt{bsdutils}, \texttt{util-linux}\ldots), embarqués dans l'image mais inutiles à l'application. Les dépendances Python, elles, ne présentent aucune vulnérabilité (corrigées au TP~1). Le problème vient donc de la \emph{base de l'image} : shell, outils système et bibliothèques présents au runtime.
+
+\subsection{Dockerfile sécurisé}
+Le fichier \texttt{Dockerfile.secure} applique les bonnes pratiques suivantes :
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{p{4.2cm}p{4.2cm}p{4.6cm}}
+\toprule
+\textbf{Avant} & \textbf{Après} & \textbf{Bénéfice}\\
+\midrule
+\texttt{python:3.12-slim} (Debian) & base Chainguard minimale & très peu de paquets, donc peu de CVE\\
+Image mono-étape & build multi-étapes & pip et outils de build absents de l'image finale\\
+Shell et utilitaires présents & aucun shell, aucun gestionnaire de paquets & un attaquant ne peut pas ouvrir de shell\\
+\texttt{useradd} manuel & utilisateur \texttt{nonroot} natif & exécution non privilégiée\\
+Serveur de développement Flask & \texttt{gunicorn} & serveur adapté à la production\\
+Secret en variable de Compose & aucun secret dans l'image & injection au runtime uniquement\\
+\bottomrule
+\end{tabular}
+\caption{Changements apportés au Dockerfile.}
+\end{table}
+
+\screenshot{screenshots/tp3/03-dockerfile-secure.png}{Dockerfile sécurisé (multi-étapes, utilisateur non-root).}{fig:dockerfile}
+
+\subsection{Résultat}
+\screenshot{screenshots/tp3/04-trivy-after.png}{Scan Trivy de l'image durcie : 3 vulnérabilités (0 CRITICAL), taille 92 Mo.}{fig:trivy-after}
+
+Le nombre de vulnérabilités passe de 229 à 3 et la taille de 128 Mo à 92 Mo. Les dépendances \texttt{Flask} et \texttt{Werkzeug} ont aussi été mises à jour (3.1.3 et 3.1.9) pour corriger des CVE de sévérité moyenne et faible. La vulnérabilité HIGH restante (CVE-2025-47273) concerne \texttt{setuptools} 70.3.0, présent dans l'image de base ; ce paquet n'est pas importable par l'application et n'est pas utilisé au runtime, mais il est signalé par le scanner. Elle sera résolue par une mise à jour de l'image de base.
+
+\screenshot{screenshots/tp3/05-no-shell-in-image.png}{L'image durcie ne contient pas de shell (\texttt{sh} introuvable) et s'exécute en \texttt{nonroot}.}{fig:noshell}
+
+\section{Gestion des secrets}
+\subsection{Principe}
+L'application utilise la variable \texttt{FLASK\_SECRET\_KEY} (clé de session et de jeton CSRF). Elle n'est ni dans le code, ni dans l'image, ni dans Git. Le script \texttt{k8s/deploy.sh} génère une valeur aléatoire et crée le Secret Kubernetes en ligne de commande :
+
+\begin{lstlisting}[language=bash]
+kubectl -n devsecops create secret generic app-secret \
+  --from-literal=FLASK_SECRET_KEY="$(openssl rand -hex 32)"
+\end{lstlisting}
+
+Le Deployment référence ce Secret par \texttt{secretKeyRef} :
+
+\begin{lstlisting}
+env:
+  - name: FLASK_SECRET_KEY
+    valueFrom:
+      secretKeyRef: {name: app-secret, key: FLASK_SECRET_KEY}
+\end{lstlisting}
+
+\screenshot{screenshots/tp3/06-secret-not-in-git.png}{Le Secret n'existe que dans le cluster (valeur masquée) ; les manifestes ne contiennent que la référence.}{fig:secret-git}
+
+\subsection{Durcissement du Pod}
+Le namespace applique le profil Pod Security \texttt{restricted}. Le Pod s'exécute en non-root, avec système de fichiers en lecture seule, sans élévation de privilèges et sans aucune capability Linux ; le jeton de compte de service n'est pas monté.
+
+\screenshot{screenshots/tp3/07-pod-security.png}{Namespace \texttt{restricted} et \texttt{securityContext} du conteneur.}{fig:podsec}
+
+\subsection{Démonstration}
+Un endpoint \texttt{/secret-check} indique seulement si le secret a été injecté, sans jamais renvoyer sa valeur :
+
+\screenshot{screenshots/tp3/08-secret-check.png}{L'application accède au secret injecté : \texttt{secret\_injected: true}.}{fig:secretcheck}
+
+\section{Surveillance au runtime avec Falco}
+\subsection{Déploiement}
+Falco est installé avec Helm (pilote \texttt{modern\_ebpf}) et une règle personnalisée qui alerte lorsqu'un shell est lancé dans un conteneur de Pod :
+
+\begin{lstlisting}[language=bash]
+helm install falco falcosecurity/falco -n falco --create-namespace \
+  --set driver.kind=modern_ebpf -f k8s/falco-rules.yaml
+\end{lstlisting}
+
+\screenshot{screenshots/tp3/09-falco-running.png}{Falco s'exécute en DaemonSet ; règle personnalisée \emph{Shell spawned in app container}.}{fig:falco}
+
+\subsection{Simulation d'attaque}
+Un Pod \texttt{legacy-app} utilisant l'ancienne image (qui contient un shell) simule un déploiement non durci. Un shell y est ouvert :
+
+\begin{lstlisting}[language=bash]
+kubectl exec legacy-app -- sh -c 'id; whoami'
+\end{lstlisting}
+
+Falco génère immédiatement une alerte indiquant la commande, le Pod, le namespace et l'image :
+
+\screenshot{screenshots/tp3/11-attack-and-alert.png}{Exécution d'un shell dans \texttt{legacy-app} et alerte Falco \emph{SHELL IN CONTAINER}.}{fig:alert}
+
+À l'inverse, la même tentative sur l'image durcie échoue car aucun shell n'existe :
+
+\screenshot{screenshots/tp3/10-shell-blocked.png}{Sur l'image durcie, \texttt{exec: "sh": executable file not found}.}{fig:blocked}
+
+Les deux mesures sont complémentaires : l'image durcie \emph{prévient} l'attaque, Falco la \emph{détecte} quand la prévention est absente ou contournée.
+
+\section{Synthèse}
+\begin{table}[H]
+\centering
+\begin{tabular}{p{5.0cm}ll}
+\toprule
+\textbf{Contrôle} & \textbf{Avant} & \textbf{Après}\\
+\midrule
+Vulnérabilités de l'image (Trivy) & 229 (54 HIGH) & 3 (1 HIGH, 0 CRITICAL)\\
+Taille de l'image & 128 Mo & 92 Mo\\
+Shell dans l'image & oui & non\\
+Utilisateur & \texttt{appuser} créé à la main & \texttt{nonroot}\\
+Secret & variable de Compose & Secret Kubernetes\\
+Pod & aucun durcissement & \texttt{restricted}, lecture seule, \texttt{drop ALL}\\
+Détection runtime & aucune & Falco (alerte shell)\\
+\bottomrule
+\end{tabular}
+\caption{Bilan des améliorations.}
+\end{table}
+
+\section{Limites et améliorations}
+\begin{itemize}[itemsep=2pt]
+  \item Un Secret Kubernetes est seulement encodé en base64 : il faudrait activer le chiffrement au repos d'etcd ou utiliser Vault / un gestionnaire externe.
+  \item Falco détecte mais ne bloque pas ; il peut être couplé à une réponse automatique (Falcosidekick).
+  \item L'image de base doit être épinglée par digest et le scan Trivy intégré au pipeline du TP~2.
+  \item La règle utilise \texttt{execve} sans TTY ; elle peut être bruyante pour des Pods qui lancent légitimement des shells.
+\end{itemize}
+
+\section{Conclusion}
+L'image est passée de 229 à 3 vulnérabilités, ne contient plus de shell et s'exécute sans privilèges. Le secret est injecté au runtime par Kubernetes et n'apparaît ni dans Git ni dans l'image. Falco a détecté l'ouverture d'un shell dans un conteneur, ce qui complète la prévention par la détection.
+
+\end{document}
