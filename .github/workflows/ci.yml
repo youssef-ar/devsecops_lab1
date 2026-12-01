@@ -29,13 +29,19 @@ jobs:
         run: docker build -t devsecops-app:ci .
 
   sast:
-    name: SAST (SonarQube)
+    name: SAST (SonarQube + Bandit)
     needs: build-test
     runs-on: ubuntu-latest
     env:
       SONAR_URL: http://localhost:9000
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Bandit (fail on medium/high findings)
+        # SonarQube Community has no taint analysis, so Bandit covers SQLi / shell injection.
+        run: pip install bandit && bandit -r app.py -ll
       - name: Start SonarQube
         run: |
           sudo sysctl -w vm.max_map_count=262144
