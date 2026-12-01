@@ -78,6 +78,18 @@ def diagnostics():
     return {"output": output}
 
 
+@app.route("/search")
+def search():
+    name = request.args.get("name", "")
+    connection = sqlite3.connect(DATABASE)
+    try:
+        rows = connection.execute("SELECT id, name FROM users WHERE name = ?", (name,)).fetchall()
+    finally:
+        connection.close()
+    template = "<h2>Results for {{ name }}</h2><ul>{% for r in rows %}<li>{{ r[1] }}</li>{% endfor %}</ul>"
+    return render_template_string(template, name=name, rows=rows)
+
+
 init_db()
 
 if __name__ == "__main__":
