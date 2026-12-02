@@ -1,0 +1,10 @@
+title = "devsecops gitleaks config"
+[extend]
+useDefault = true
+
+[allowlist]
+description = "SOPS-encrypted files and public keys are not secrets"
+paths = [
+  '''k8s/secret\.enc\.yaml''',
+  '''cosign\.pub''',
+]

@@ -18,8 +18,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: app
-          image: devsecops-app:after
-          imagePullPolicy: Never
+          image: REGISTRY/devsecops-app:IMAGE_TAG   # replaced by CI with an immutable tag/digest
           ports: [{containerPort: 5000}]
           env:
             - name: FLASK_SECRET_KEY

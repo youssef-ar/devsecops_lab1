@@ -1,0 +1,67 @@
+=== T1 ===
+6:37PM INF no leaks found
+exit=0
+=== T2 ===
+Failures: 1 (HIGH: 1, CRITICAL: 0)
+KSV-0017 (HIGH): Container 'app' of Deployment 'devsecops-app' should set 'securityContext.privileged' to false
+exit=1
+=== T2b: clean manifests ===
+exit=0
+=== T3 unsigned ===
+Error from server: admission webhook "mutate.kyverno.svc-fail" denied the request: 
+
+resource Pod/devsecops/unsigned was blocked due to the following policies 
+
+verify-image-signature:
+  require-cosign-signature: 'failed to verify image kind-registry:5000/devsecops-app:unsigned: .attestors[0].entries[0].keys: no signatures found'
+exit=1
+=== T3b latest/root ===
+Error from server (Forbidden): pods "bad" is forbidden: violates PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "bad" must set securityContext.allowPrivilegeEscalation=false), unrestricted capabilities (container "bad" must set securityContext.capabilities.drop=["ALL"]), runAsNonRoot != true (pod or container "bad" must set securityContext.runAsNonRoot=true), seccompProfile (pod or container "bad" must set securityContext.seccompProfile.type to "RuntimeDefault" or "Localhost")
+=== T1 (retry, realistic fake key) ===
+6:37PM WRN leaks found: 2
+exit=1
+=== T4 deploy signed image ===
+
+resource Deployment/devsecops/devsecops-app was blocked due to the following policies 
+
+verify-image-signature:
+  autogen-require-cosign-signature: 'failed to verify image kind-registry:5000/devsecops-app:1.0.0: .attestors[0].entries[0].keys: no signatures found'
+No resources found in devsecops namespace.
+error: error executing jsonpath "{.items[0].spec.containers[0].image}": Error executing template: array index out of bounds: index 0, length 0. Printing more information for debugging the template:
+	template was:
+		{.items[0].spec.containers[0].image}
+	object given to jsonpath engine was:
+		map[string]interface {}{"apiVersion":"v1", "items":[]interface {}{}, "kind":"List", "metadata":map[string]interface {}{"resourceVersion":""}}
+
+
+
+=== latest tag, otherwise compliant ===
+Error from server (NotFound): deployments.apps "devsecops-app" not found
+Traceback (most recent call last):
+  File "<string>", line 2, in <module>
+    import json,sys;d=json.load(sys.stdin);p={'apiVersion':'v1','kind':'Pod','metadata':{'name':'latest-test','namespace':'devsecops'},'spec':d['spec']['template']['spec']};p['spec']['containers'][0]['image']='kind-registry:5000/devsecops-app:latest';print(json.dumps(p))
+                      ~~~~~~~~~^^^^^^^^^^^
+  File "/usr/lib/python3.14/json/__init__.py", line 298, in load
+    return loads(fp.read(),
+        cls=cls, object_hook=object_hook,
+        parse_float=parse_float, parse_int=parse_int,
+        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
+  File "/usr/lib/python3.14/json/__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/json/decoder.py", line 363, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+error: no objects passed to apply
+=== T4 deploy signed image ===
+secret/app-secret configured
+deployment.apps/devsecops-app created
+service/devsecops-app unchanged
+Waiting for deployment "devsecops-app" rollout to finish: 0 of 1 updated replicas are available...
+deployment "devsecops-app" successfully rolled out
+NAME                             READY   STATUS    RESTARTS   AGE
+devsecops-app-5bc5d99c46-jjccv   1/1     Running   0          5s
+kind-registry:5000/devsecops-app:1.0.0@sha256:6fa537e5f848f8ecef9bc780b9d36201a98471a62cb8df0b44831adc91e380e3
