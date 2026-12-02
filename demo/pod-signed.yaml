@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Pod
+metadata: {name: signed-test, namespace: devsecops}
+spec:
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: app
+      image: kind-registry:5000/devsecops-app:1.0.0
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}

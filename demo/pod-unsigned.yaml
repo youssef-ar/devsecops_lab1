@@ -1,0 +1,11 @@
+# Hardened pod (passes Pod Security + hardening rules); only the image differs.
+apiVersion: v1
+kind: Pod
+metadata: {name: unsigned-test, namespace: devsecops}
+spec:
+  automountServiceAccountToken: false
+  securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: app
+      image: kind-registry:5000/devsecops-app:unsigned
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
