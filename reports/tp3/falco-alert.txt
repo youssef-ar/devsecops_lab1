@@ -1,1 +1,0 @@
-23:52:48.739458501: Warning SHELL IN CONTAINER user=<NA> cmd=sh -c id parent=<NA> pod=legacy-app ns=default image=devsecops-app:before
