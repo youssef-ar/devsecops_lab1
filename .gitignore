@@ -6,3 +6,13 @@ reports/
 cosign.key
 age.key
 screenshots/
+rapport*
+insat.png
+carthage.png
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.toc
+!evidence/*.log
